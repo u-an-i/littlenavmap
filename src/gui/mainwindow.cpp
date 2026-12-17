@@ -106,6 +106,7 @@
 #include <marble/PluginManager.h>
 
 #include <QCloseEvent>
+#include <QEventLoop>
 #include <QScreen>
 #include <QWindow>
 #include <QSslSocket>
@@ -113,8 +114,8 @@
 #include <QMimeData>
 #include <QClipboard>
 #include <QProgressDialog>
-#include <QThread>
 #include <QStringBuilder>
+#include <QTimer>
 #include <QToolTip>
 #include <QActionGroup>
 #include <QTimeZone>
@@ -3064,26 +3065,34 @@ bool MainWindow::createMapImage(QPixmap& pixmap, const QString& dialogTitle, con
 
       // Get download job information and update progress text
       int queuedJobs = -1, activeJobs = -1;
-      connect(paintWidget.model()->downloadManager(), &HttpDownloadManager::progressChanged, this,
-              [&progress, &queuedJobs, &activeJobs, &numSeconds, &label](int active, int queued) -> void
+      QEventLoop waitLoop;
+      connect(paintWidget.model()->downloadManager(), &HttpDownloadManager::progressChanged, &waitLoop,
+              [&progress, &waitLoop, &queuedJobs, &activeJobs, &numSeconds, &label](int active, int queued) -> void
       {
         progress.setLabelText(label.arg(numSeconds) % tr("%1 downloads active and %2 downloads queued.").
                               arg(active).arg(queued));
         queuedJobs = queued;
         activeJobs = active;
+
+        if(queuedJobs == 0 && activeJobs == 0)
+          waitLoop.quit();
       });
+      connect(&progress, &QProgressDialog::canceled, &waitLoop, &QEventLoop::quit);
 
-      // Loop until seconds are over
-      for(int i = 0; i < numSeconds; i++)
-      {
-        progress.setValue(i);
-        QApplication::processEvents();
-
+      QTimer progressTimer;
+      progressTimer.setInterval(1000);
+      int seconds = 0;
+      connect(&progressTimer, &QTimer::timeout, &waitLoop, [&]() {
+        progress.setValue(++seconds);
         if(progress.wasCanceled() || paintWidget.renderStatus() == Marble::Complete || (queuedJobs == 0 && activeJobs == 0))
-          break;
+          waitLoop.quit();
+      });
+      progressTimer.start();
+      QTimer::singleShot(numSeconds * 1000, &waitLoop, &QEventLoop::quit);
 
-        QThread::sleep(1);
-      }
+      if(paintWidget.renderStatus() != Marble::Complete)
+        waitLoop.exec();
+      progressTimer.stop();
       progress.setValue(numSeconds);
 
       // Now draw the actual image including navaids
